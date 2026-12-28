@@ -1,0 +1,17 @@
+{
+  "name": "zenecostura-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "db:local": "wrangler d1 migrations apply DB --local",
+    "test": "node --test",
+    "voice": "node scripts/try-voice.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  },
+  "dependencies": {
+    "node-forge": "^1.5.0"
+  }
+}

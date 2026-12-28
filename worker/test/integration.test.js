@@ -1,0 +1,185 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { getPlatformProxy } from 'wrangler';
+import worker from '../src/index.js';
+import { makeHandler } from '../../alexa/index.mjs';
+import { createVoiceAgent } from '../src/voice-agent.js';
+
+test('D1, app e skill compartilham o mesmo fluxo de encomendas', async () => {
+  const { env, dispose } = await getPlatformProxy({ persist: false, remoteBindings: false });
+  const appToken = 'app-token-apenas-para-teste-local';
+  const alexaToken = 'alexa-token-apenas-para-teste-local';
+  const bindings = { DB: env.DB, APP_TOKEN: appToken, ALEXA_TOKEN: alexaToken };
+  const server = createServer(async (incoming, outgoing) => {
+    const chunks = [];
+    for await (const chunk of incoming) chunks.push(chunk);
+    const result = await worker.fetch(new Request(`http://localhost${incoming.url}`, {
+      method: incoming.method, headers: incoming.headers, body: chunks.length ? Buffer.concat(chunks) : undefined
+    }), bindings);
+    outgoing.writeHead(result.status, Object.fromEntries(result.headers));
+    outgoing.end(await result.text());
+  });
+
+  try {
+    const migration = await readFile(new URL('../migrations/0001_orders.sql', import.meta.url), 'utf8');
+    await env.DB.batch(migration.split(';').map(sql => sql.trim()).filter(Boolean).map(sql => env.DB.prepare(sql)));
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const call = (path, method = 'GET', body, token = appToken) => fetch(origin + path, {
+      method, headers: { Authorization: `Bearer ${token}` }, body: body && JSON.stringify(body)
+    });
+    assert.equal((await call('/health')).status, 200);
+    assert.equal((await call('/alexa', 'POST', { request: { type: 'LaunchRequest' } })).status, 400);
+    assert.equal((await call('/v1/orders', 'GET', undefined, 'errado')).status, 401);
+    const order = { requestId: 'pedido-app', customer: 'Maria', service: 'Barra de calça', dueDate: '2030-10-15' };
+    assert.equal((await call('/v1/orders', 'POST', { ...order, dueDate: '2030-02-30' })).status, 400);
+    const creation = await call('/v1/orders', 'POST', order);
+    assert.equal(creation.status, 201);
+    const saved = await creation.json();
+    const repeat = await call('/v1/orders', 'POST', order);
+    assert.equal(repeat.status, 200);
+    assert.equal((await repeat.json()).id, saved.id);
+
+    let modelAnswer = null;
+    let modelCalls = 0;
+    const interpret = createVoiceAgent({ async run() {
+      modelCalls++;
+      return { response: JSON.stringify(modelAnswer) };
+    } });
+    const handler = makeHandler({ API_URL: origin, ALEXA_TOKEN: alexaToken, ALEXA_SKILL_ID: 'test-skill', ALEXA_USER_ID: 'test-user' }, fetch, interpret);
+    let session = {};
+    let directives;
+    let requestNumber = 0;
+    const intent = async (name, fields = {}, userId = 'test-user') => {
+      const result = await handler({
+        context: { System: { application: { applicationId: 'test-skill' }, user: { userId } } },
+        session: { attributes: session },
+        request: { type: 'IntentRequest', requestId: `pedido-voz-${++requestNumber}`, timestamp: '2030-10-18T15:00:00Z', intent: {
+          name, slots: Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, { value }]))
+        } }
+      });
+      session = result.sessionAttributes;
+      directives = result.response.directives;
+      return result.response.outputSpeech.text;
+    };
+
+    assert.match(await intent('GetOrderIntent', { orderId: String(saved.id) }, 'outro-perfil'), /autorizado/);
+    assert.match(await intent('GetOrderIntent', { orderId: String(saved.id) }), /Barra de calça para Maria/);
+    assert.match(await intent('UpdateOrderDateIntent', { orderId: String(saved.id), date: '2030-10-16' }), /Alterar/);
+    assert.equal((await (await call(`/v1/orders/${saved.id}`)).json()).dueDate, order.dueDate);
+    assert.match(await intent('AMAZON.YesIntent'), /Atualizei/);
+    assert.equal((await (await call(`/v1/orders/${saved.id}`)).json()).dueDate, '2030-10-16');
+    assert.match(await intent('NewOrderIntent'), /serviço/);
+    assert.equal(directives[0].slotToElicit, 'details');
+    assert.equal(directives[0].updatedIntent.name, 'NewOrderIntent');
+    assert.match(await intent('OrderDetailsIntent', { details: 'Ajuste de vestido para Joana' }), /Para quando/);
+    assert.match(await intent('OrderDateIntent', { date: '2030-10-16' }), /Posso salvar/);
+    assert.match(await intent('AMAZON.YesIntent'), /Salvei/);
+    const next = await (await call('/v1/orders?dueDate=2030-10-16&pending=true')).json();
+    assert.deepEqual(next.orders.map(item => item.customer), ['Joana', 'Maria']);
+    assert.equal((await call(`/v1/orders/${saved.id}`, 'PATCH', { status: 'entregue' })).status, 200);
+    const pending = await (await call('/v1/orders?dueDate=2030-10-16&pending=true')).json();
+    assert.deepEqual(pending.orders.map(item => item.customer), ['Joana']);
+    await intent('NewOrderIntent');
+    assert.match(await intent('OrderDateIntent', { date: '2030-10-21' }), /serviço e o nome/);
+    assert.match(await intent('AdjustmentDetailsIntent', { details: 'camisa para Cliente Teste para segunda feira que vem' }),
+      /ajuste em camisa para Cliente Teste, com entrega em 21 de outubro de 2030. Posso salvar/);
+    assert.equal(session.customer, 'Cliente Teste');
+    assert.equal(session.dueDate, '2030-10-21');
+    await intent('NewOrderIntent');
+    assert.match(await intent('AdjustmentDetailsIntent', { details: 'camisa para a Cliente Teste para 2a feira que vem' }),
+      /ajuste em camisa para Cliente Teste, com entrega em 21 de outubro de 2030. Posso salvar/);
+    await intent('NewOrderIntent');
+    assert.match(await intent('AdjustmentDetailsIntent', { details: 'camisa para Cliente Teste para 2a que vem' }),
+      /ajuste em camisa para Cliente Teste, com entrega em 21 de outubro de 2030. Posso salvar/);
+    await intent('NewOrderIntent');
+    assert.match(await intent('NewOrderIntent', { details: 'barra de calça para Cliente Teste para 6a que vem' }),
+      /barra de calça para Cliente Teste, com entrega em 25 de outubro de 2030. Posso salvar/);
+    await intent('NewOrderIntent');
+    assert.match(await intent('HemDetailsIntent', { details: 'calça para Cliente Teste para 6a que vem' }),
+      /barra de calça para Cliente Teste, com entrega em 25 de outubro de 2030. Posso salvar/);
+    await intent('NewOrderIntent');
+    assert.match(await intent('AdjustmentDetailsIntent', { details: 'barra de calça para a Cliente Teste daqui duas semanas' }),
+      /ajuste em barra de calça para Cliente Teste, com entrega em 1 de novembro de 2030. Posso salvar/);
+    await intent('NewOrderIntent');
+    assert.match(await intent('NewOrderIntent', { details: 'troca de zíper para Cliente Teste para daqui a 3 dias' }),
+      /troca de zíper para Cliente Teste, com entrega em 21 de outubro de 2030. Posso salvar/);
+    assert.deepEqual((await (await call('/v1/orders?dueDate=2030-10-21')).json()).orders, []);
+    await intent('NewOrderIntent');
+    assert.match(await intent('NewOrderIntent', { details: 'meus pedidos de hoje' }), /Não há entregas pendentes para hoje/);
+    assert.deepEqual(session, {});
+
+    await intent('NewOrderIntent');
+    modelAnswer = { action: 'draft', customer: 'Cliente Teste', service: 'barra de calça', dueDate: '2030-11-01' };
+    assert.match(await intent('NewOrderIntent', { details: 'A Cliente Teste trouxe uma calça; combinei de fazer a barra em duas semanas' }), /1 de novembro de 2030.*Posso salvar/);
+    assert.deepEqual((await (await call('/v1/orders?dueDate=2030-11-01')).json()).orders, []);
+    modelAnswer = { action: 'draft', dueDate: '2030-11-02' };
+    assert.match(await intent('RefineOrderIntent', { details: 'ficou para o dia seguinte' }), /barra de calça para Cliente Teste.*2 de novembro de 2030.*Posso salvar/);
+    const beforeConfirm = modelCalls;
+    assert.match(await intent('AMAZON.YesIntent'), /Salvei/);
+    assert.equal(modelCalls, beforeConfirm);
+    assert.equal((await (await call('/v1/orders?dueDate=2030-11-02')).json()).orders.length, 1);
+
+    const say = details => intent('NewOrderIntent', { details });
+    const open = async () => { session = {}; await intent('NewOrderIntent'); };
+    const dueDateOf = async id => (await (await call(`/v1/orders/${id}`)).json()).dueDate;
+    const add = async (customer, service, requestId) => (await (await call('/v1/orders', 'POST', { requestId, customer, service, dueDate: '2030-12-01' })).json()).id;
+    const giovanna = await add('Giovanna Sá', 'Barra de calça', 'giovanna-1');
+
+    // Pedido existente encontrado pelo nome, com confirmação antes de gravar.
+    await open();
+    modelAnswer = { action: 'change_due', customer: 'Giovana', service: 'barra', dueDate: '2030-10-25' };
+    assert.match(await say('a barra da Giovana pode ficar pra sexta'), new RegExp(`Alterar o pedido ${giovanna},.*25 de outubro`));
+    assert.equal(await dueDateOf(giovanna), '2030-12-01');
+    assert.match(await say('não'), /Para qual dia/);
+    assert.match(await say('é pra sábado'), /19 de outubro/);
+    assert.match(await say('pode sim'), /Atualizei/);
+    assert.equal(await dueDateOf(giovanna), '2030-10-19');
+
+    // Duas encomendas da mesma cliente: pergunta o número e preserva a data.
+    const second = await add('Giovanna Sá', 'Troca de zíper', 'giovanna-2');
+    await open();
+    modelAnswer = { action: 'change_due', customer: 'Giovana', dueDate: '2030-10-25' };
+    assert.match(await say('a encomenda da Giovana pode ficar pra sexta'), /Encontrei 2 encomendas.*Qual é o número/);
+    assert.match(await say(`o pedido ${second}`), new RegExp(`Alterar o pedido ${second},.*25 de outubro`));
+    assert.match(await intent('AMAZON.NoIntent'), /Para qual dia/);
+    assert.match(await say('cancelar'), /Tudo bem/);
+    assert.equal(await dueDateOf(second), '2030-12-01');
+
+    // Consulta por nome e nome inexistente.
+    await open();
+    modelAnswer = { action: 'get_order', customer: 'Giovana', service: 'zíper' };
+    assert.match(await say('pra quando ficou o zíper da Giovana'), /Troca de zíper para Giovanna Sá/);
+    await open();
+    modelAnswer = { action: 'get_order', customer: 'Berenice' };
+    assert.match(await say('como está a roupa da Berenice'), /Não encontrei/);
+
+    // Correção durante a confirmação mantém o que já foi dito; data passada é recusada.
+    await open();
+    modelAnswer = { action: 'draft', customer: 'Lia', service: 'ajustar saia', dueDate: '2020-01-01' };
+    assert.match(await say('a Lia trouxe uma saia'), /Para quando/);
+    assert.match(await say('sexta que vem'), /ajustar saia para Lia.*25 de outubro.*Posso salvar/);
+    modelAnswer = { action: 'draft', customer: 'Lívia' };
+    assert.match(await say('não, o nome é Lívia'), /ajustar saia para Lívia.*25 de outubro.*Posso salvar/);
+    modelAnswer = { action: 'unknown' };
+    assert.match(await say('que horas são'), /Não entendi.*Lívia.*Posso salvar/);
+    assert.match(await intent('AMAZON.FallbackIntent'), /Não entendi.*Lívia.*Posso salvar/);
+    assert.deepEqual((await (await call(`/v1/orders?${new URLSearchParams({ customer: 'livia' })}`)).json()).orders, []);
+
+    // Sem IA (cota esgotada ou falha), as perguntas ainda completam um pedido.
+    modelAnswer = 'inválido';
+    await open();
+    assert.match(await say('barra de calça para sexta'), /nome da cliente/);
+    assert.match(await say('é a Bruna'), /barra de calça para Bruna.*25 de outubro.*Posso salvar/);
+    assert.match(await say('sim'), /Salvei/);
+    const failing = createVoiceAgent({ async run() { throw new Error('cota esgotada'); } });
+    assert.equal(await failing({ utterance: 'teste', localDate: '2030-10-18', context: {} }), null);
+  } finally {
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+    await dispose();
+  }
+});

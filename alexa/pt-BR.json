@@ -1,0 +1,41 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "meu ateliê",
+      "intents": [
+        {"name":"AMAZON.CancelIntent","samples":[]},
+        {"name":"AMAZON.FallbackIntent","samples":[]},
+        {"name":"AMAZON.HelpIntent","samples":[]},
+        {"name":"AMAZON.NoIntent","samples":[]},
+        {"name":"AMAZON.StopIntent","samples":[]},
+        {"name":"AMAZON.YesIntent","samples":[]},
+        {"name":"NewOrderIntent","slots":[{"name":"details","type":"AMAZON.SearchQuery","samples":["{details}","o pedido é {details}","a encomenda é {details}"]}],"samples":["novo pedido","registrar encomenda","cadastrar um pedido","vamos conversar","conversar com o ateliê"]},
+        {"name":"OrderDetailsIntent","slots":[{"name":"details","type":"AMAZON.SearchQuery"}],"samples":["o pedido é {details}","a encomenda é {details}"]},
+        {"name":"RefineOrderIntent","slots":[{"name":"details","type":"AMAZON.SearchQuery"}],"samples":["na verdade {details}","corrija {details}"]},
+        {"name":"AdjustmentDetailsIntent","slots":[{"name":"details","type":"AMAZON.SearchQuery"}],"samples":["ajuste em {details}"]},
+        {"name":"HemDetailsIntent","slots":[{"name":"details","type":"AMAZON.SearchQuery"}],"samples":["barra de {details}"]},
+        {"name":"OrderDateIntent","slots":[{"name":"date","type":"AMAZON.DATE"}],"samples":["entrega {date}","entrega para {date}","para {date}"]},
+        {"name":"GetOrderIntent","slots":[{"name":"orderId","type":"AMAZON.NUMBER"}],"samples":["consultar pedido {orderId}","como está o pedido {orderId}"]},
+        {"name":"UpdateOrderDateIntent","slots":[{"name":"orderId","type":"AMAZON.NUMBER"},{"name":"date","type":"AMAZON.DATE"}],"samples":["alterar entrega do pedido {orderId} para {date}","mudar a entrega do pedido {orderId} para {date}"]},
+        {"name":"TodayOrdersIntent","samples":["entregas de hoje","quais são as entregas de hoje","o que tenho para entregar hoje","meus pedidos de hoje","pedidos de hoje","quais são os meus pedidos de hoje","encomendas de hoje"]}
+      ],
+      "types": []
+    },
+    "dialog": {
+      "delegationStrategy": "SKILL_RESPONSE",
+      "intents": [{
+        "name": "NewOrderIntent",
+        "confirmationRequired": false,
+        "prompts": {},
+        "slots": [{
+          "name": "details", "type": "AMAZON.SearchQuery", "confirmationRequired": false,
+          "elicitationRequired": true, "prompts": {"elicitation": "Elicit.Slot.OrderDetails"}
+        }]
+      }]
+    },
+    "prompts": [{
+      "id": "Elicit.Slot.OrderDetails",
+      "variations": [{"type": "PlainText", "value": "Diga o serviço e o nome da cliente. Se souber o prazo, diga também a data."}]
+    }]
+  }
+}
