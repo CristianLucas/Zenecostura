@@ -230,6 +230,26 @@ test('D1, app e skill compartilham o mesmo fluxo de encomendas', async () => {
       assert.equal(ended, true);
     }
     modelAnswer = 'inválido';
+
+    // Com a IA lenta ou sem cota, mudanças e consultas não podem virar pedido novo.
+    const berenice = await add('Berenice', 'Barra de calça', 'berenice-1');
+    const total = (await latest()).id;
+    for (const [spoken, expected] of [
+      ['a barra da Berenice pode ficar pra sexta', new RegExp(`Alterar o pedido ${berenice},.*25 de outubro`)],
+      ['muda a entrega da Berenice para depois de amanhã', new RegExp(`Alterar o pedido ${berenice},.*20 de outubro`)],
+      [`passa o pedido ${berenice} para amanhã`, new RegExp(`Alterar o pedido ${berenice},.*19 de outubro`)],
+      ['muda a entrega para sexta', /número do pedido ou o nome da cliente/],
+      ['pra quando ficou a barra da Berenice', new RegExp(`Pedido ${berenice}:`)],
+      ['a calça da Berenice já está pronta', new RegExp(`Pedido ${berenice}:`)],
+      ['o que eu tenho pra entregar depois de amanhã', /Para 20 de outubro de 2030: pedido/],
+      ['tenho uma camisa do Carlos pra apertar até sábado', /^ajuste em camisa para carlos, com entrega em 19 de outubro/],
+      ['a Maria trouxe uma calça pra fazer a barra', /Para quando/],
+      ['qual a previsão do tempo', /Não entendi/]
+    ]) {
+      session = {};
+      assert.match(await say(spoken), expected, spoken);
+    }
+    assert.equal((await latest()).id, total);
     const failing = createVoiceAgent({ async run() { throw new Error('cota esgotada'); } });
     assert.equal(await failing({ utterance: 'teste', localDate: '2030-10-18', context: {} }), null);
   } finally {

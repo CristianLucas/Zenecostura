@@ -131,10 +131,17 @@ function hasWorkWord(text) {
   return normalize(text).split(' ').some(word => workWords.has(word) || workWords.has(word.replace(/s$/, '')));
 }
 
+const phraseWords = new Set(('pode ficar ficou fica quer trouxe deixou mandou esta estou ta tem tenho quando como que qual quais pronto pronta '
+  + 'muda mudar passa passar adia adiar altera alterar entrega entregar entregas prazo data').split(' '));
+
+function hasPhraseWord(text) {
+  return normalize(text).split(' ').some(word => phraseWords.has(word));
+}
+
 // Um nome de cliente tem poucas palavras, sem números nem termos de costura.
 function customerName(text) {
-  const name = (text ?? '').trim().replace(/^(?:(?:para|pra|da|do|de|a|o)\s+)+/iu, '').toLowerCase();
-  return /^[\p{L}'’.-]+(?: [\p{L}'’.-]+){0,4}$/u.test(name) && !hasWorkWord(name) ? name : '';
+  const name = (text ?? '').trim().replace(/^(?:(?:para|pra|da|do|de|a|o|seu|dona)\s+)+/iu, '').toLowerCase();
+  return /^[\p{L}'’.-]+(?: [\p{L}'’.-]+){0,4}$/u.test(name) && !hasWorkWord(name) && !hasPhraseWord(name) ? name : '';
 }
 
 // Padrão gravado: só o trabalho e a peça, em minúsculas, como "ajuste em camisa" ou "ajuste em barra de calça".
@@ -143,6 +150,8 @@ function serviceName(text) {
     .replace(/^(?:eu )?(?:estou com|tô com|tenho|chegou|recebi|peguei|quero|queria|preciso(?: de)?|anota|registra|cadastra|coloca|marca|agendar?|agende)\s+/u, '')
     .replace(/^(?:(?:\d+|um|uma|o|a|mais um|mais uma|novo|nova)\s+)*(?:(?:serviço|pedido|encomenda|trabalho|entrega)s?(?:\s+(?:de|do|da|para|pra|é)(?=\s|$))?\s*)+/u, '')
     .replace(/^(?:(?:de|para|pra|fazer|um|uma|o|a)\s+)+/u, '')
+    .replace(/^(.+?)\s+(?:para|pra)\s+(?:ajustar|apertar)$/u, 'ajuste em $1')
+    .replace(/^(.+?)\s+(?:para|pra)\s+fazer\s+(?:(?:a|uma)\s+)?barra$/u, 'ajuste em barra de $1')
     .replace(/^ajust(?:e|ar)\s+(?:(?:de|do|da|no|na|em|o|a)\s+)?/u, 'ajuste em ')
     .replace(/^(?=(?:barra|bainha)\b)/u, 'ajuste em ').trim();
   return service.length > 2 && service.length <= 240 && service !== 'ajuste em' ? service : '';
@@ -150,7 +159,7 @@ function serviceName(text) {
 
 function parseOrder(description, referenceDay) {
   const duration = /\s+(?:para\s+)?(daqui\s+.+)$/iu.exec(description);
-  const parts = (duration ? description.slice(0, duration.index) : description).trim().split(/\s+(?:para|pra)\s+/iu);
+  const parts = (duration ? description.slice(0, duration.index) : description).trim().split(/\s+(?:para|pra|até)\s+/iu);
   let dueDate = duration ? relativeDelivery(duration[1], referenceDay) : null;
   if (!duration && parts.length > 1) {
     const dayIndex = parts.findLastIndex((part, index) => index && relativeDelivery(part, referenceDay));
@@ -159,14 +168,43 @@ function parseOrder(description, referenceDay) {
   }
   let customer = parts.length > 1 ? customerName(parts.at(-1)) : '';
   if (customer) parts.pop();
-  else {
-    // "barra de calça da Giovanna": o nome vem depois do último "da" ou "do".
-    const owner = /^(.+)\s+(?:da|do)\s+(.+)$/iu.exec(parts.at(-1));
+  for (let index = parts.length - 1; index >= 0 && !customer; index--) {
+    // "barra de calça da Giovanna" e "a Maria trouxe uma calça": o nome está dentro da frase.
+    const owner = /^(.+)\s+(?:da|do)\s+(.+)$/iu.exec(parts[index]);
+    const visitor = /^(.+?)\s+(?:trouxe|deixou|mandou)\s+(.+)$/iu.exec(parts[index]);
     customer = customerName(owner?.[2]);
-    if (customer) parts[parts.length - 1] = owner[1];
+    if (customer) parts[index] = owner[1];
+    else if (visitor && customerName(visitor[1])) {
+      customer = customerName(visitor[1]);
+      parts[index] = visitor[2];
+    }
   }
-  const service = serviceName(parts.map(part => part.trim()).filter(part => serviceName(part)).join(' para '));
+  // Partes vazias, como "estou com 1 serviço", saem antes de montar o serviço.
+  const service = serviceName(parts.map(part => serviceName(part) && part.trim()).filter(Boolean).join(' para '));
+  if (hasPhraseWord(service)) return null;
   return service && hasWorkWord(service) || customer ? { service, customer, dueDate } : null;
+}
+
+// Sem a IA, reconhece mudanças de prazo e consultas para que nunca virem um pedido novo.
+function guessAction(details, referenceDay) {
+  const phrase = normalize(details);
+  const words = phrase.split(' ');
+  let rest = phrase;
+  let dueDate = '';
+  for (let index = 1; index < words.length && !dueDate; index++) {
+    dueDate = relativeDelivery(words.slice(index).join(' '), referenceDay) ?? '';
+    if (dueDate) rest = words.slice(0, index).join(' ').replace(/ (?:para|pra|ate|no|na|em)$/, '');
+  }
+  const change = /\b(?:pode ficar|fica|mud(?:a|e|ar)|alter(?:a|e|ar)|pass(?:a|e|ar)|adi(?:a|e|ar)|remarc(?:a|ar))\b/;
+  const question = /^(?:pra|para) quando\b|^quando\b|^como (?:esta|ta|ficou|vai)\b|\bja (?:esta|ta|ficou) pront[oa]\b/;
+  const action = question.test(phrase) ? 'get_order' : change.test(phrase) ? 'change_due'
+    : /^(?:o que|que|quais|qual|tem)\b.*\b(?:entregar|entregas?|pedidos?|encomendas?)\b/.test(phrase) ? 'list_due' : null;
+  if (!action || /\b(?:registr|cadastr|anot)(?:a|e|ar)\b/.test(phrase)) return null;
+  const owner = /^(.*?)\b(?:da|do|de) ((?:(?!(?:da|do|de)\b)[a-z]+ ?){1,4})$/.exec(rest.replace(question, '').replace(change, '').trim());
+  const orderId = /\b(?:pedido|numero|encomenda) (\d+)\b/.exec(rest)?.[1] ?? '';
+  const customer = customerName(owner?.[2]);
+  const service = customer ? normalize(owner[1]).split(' ').filter(word => workWords.has(word) && !['servico', 'pedido', 'encomenda', 'roupa', 'peca'].includes(word)).join(' ') : '';
+  return { action, orderId, customer, service, dueDate };
 }
 
 async function callApi(env, fetchApi, method, path, body) {
@@ -278,6 +316,8 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
       const description = speechPrefixes[name] + details.replace(/^(?:o pedido|a encomenda) (?:é|e)\s+/iu, '');
       if (/^(?:quais sao (?:os |as )?)?(?:meus )?(?:pedidos|encomendas|entregas) de hoje$/.test(normalize(details))) return listDue(referenceDay);
       const day = spokenDay(details, referenceDay);
+      const nothingYet = ['details', 'more', undefined].includes(state.stage) && !state.service && !state.customer;
+      if (day && nothingYet && /^(?:muda|mudar|passa|passar)\b/.test(normalize(details))) return changeDue({ dueDate: day });
       if (day) return answerDay(day);
       const looking = state.stage === 'lookup';
       const number = looking && byAction[state.action] ? spokenNumber(details) : '';
@@ -321,6 +361,13 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
           customer: customerName(understood.customer) || (askedName && shortName(understood.customer).toLowerCase()) || draft.customer,
           dueDate: upcoming(understood.dueDate) || draft.dueDate
         });
+      }
+      const guess = guessAction(details, referenceDay);
+      if (guess?.action === 'list_due') return guess.dueDate ? listDue(guess.dueDate) : notUnderstood();
+      if (guess) {
+        const identified = guess.orderId || guess.customer;
+        if (!identified && guess.dueDate && state.stage && state.stage !== 'more') return answerDay(guess.dueDate);
+        return byAction[guess.action](guess);
       }
       if (parsed) return continueDraft({ ...draft, service: parsed.service || draft.service, customer: parsed.customer || draft.customer, dueDate: parsed.dueDate || draft.dueDate });
       const literal = commandPhrase.test(normalize(details)) ? '' : shortName(details);

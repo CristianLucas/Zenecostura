@@ -32,7 +32,7 @@ export function createVoiceAgent(ai) {
   return async ({ utterance, localDate, context }) => {
     let timer;
     try {
-      const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 4300); });
+      const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 5500); });
       const result = await Promise.race([timeout, ai.run(model, {
         messages: [
           { role: 'system', content: instructions },

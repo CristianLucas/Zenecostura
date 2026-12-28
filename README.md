@@ -55,4 +55,4 @@ No simulador, diga “abrir meu ateliê” e fale livremente depois da pergunta 
 
 `worker/src/voice-agent.js` usa o Cloudflare Workers AI para transformar a fala em uma ação com cliente, serviço, data e número. O modelo só interpreta a frase. O código em `alexa/index.mjs` valida os dados, procura a encomenda e pergunta o que falta. Cadastros e mudanças de data só são gravados depois de um “sim”, que é reconhecido sem a IA. Depois de cada operação, a skill pergunta “Mais alguma coisa?” e continua aberta até um “não”.
 
-Se a IA falhar, demorar mais de 4,3 segundos ou esgotar a cota gratuita diária, a skill continua com os comandos fixos e com perguntas diretas. As falas enviadas ao modelo podem conter nomes de clientes.
+Se a IA falhar, demorar mais de 5,5 segundos ou esgotar a cota gratuita diária, a skill continua com os comandos fixos e com perguntas diretas. As falas enviadas ao modelo podem conter nomes de clientes.
