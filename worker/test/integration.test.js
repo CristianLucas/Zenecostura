@@ -80,34 +80,34 @@ test('D1, app e skill compartilham o mesmo fluxo de encomendas', async () => {
     assert.match(await intent('OrderDateIntent', { date: '2030-10-16' }), /Posso salvar/);
     assert.match(await intent('AMAZON.YesIntent'), /Salvei/);
     const next = await (await call('/v1/orders?dueDate=2030-10-16&pending=true')).json();
-    assert.deepEqual(next.orders.map(item => item.customer), ['Joana', 'Maria']);
+    assert.deepEqual(next.orders.map(item => item.customer), ['joana', 'Maria']);
     assert.equal((await call(`/v1/orders/${saved.id}`, 'PATCH', { status: 'entregue' })).status, 200);
     const pending = await (await call('/v1/orders?dueDate=2030-10-16&pending=true')).json();
-    assert.deepEqual(pending.orders.map(item => item.customer), ['Joana']);
+    assert.deepEqual(pending.orders.map(item => item.customer), ['joana']);
     await intent('NewOrderIntent');
     assert.match(await intent('OrderDateIntent', { date: '2030-10-21' }), /serviço e o nome/);
     assert.match(await intent('AdjustmentDetailsIntent', { details: 'camisa para Cliente Teste para segunda feira que vem' }),
-      /ajuste em camisa para Cliente Teste, com entrega em 21 de outubro de 2030. Posso salvar/);
-    assert.equal(session.customer, 'Cliente Teste');
+      /ajuste em camisa para cliente teste, com entrega em 21 de outubro de 2030. Posso salvar/);
+    assert.equal(session.customer, 'cliente teste');
     assert.equal(session.dueDate, '2030-10-21');
     await intent('NewOrderIntent');
     assert.match(await intent('AdjustmentDetailsIntent', { details: 'camisa para a Cliente Teste para 2a feira que vem' }),
-      /ajuste em camisa para Cliente Teste, com entrega em 21 de outubro de 2030. Posso salvar/);
+      /ajuste em camisa para cliente teste, com entrega em 21 de outubro de 2030. Posso salvar/);
     await intent('NewOrderIntent');
     assert.match(await intent('AdjustmentDetailsIntent', { details: 'camisa para Cliente Teste para 2a que vem' }),
-      /ajuste em camisa para Cliente Teste, com entrega em 21 de outubro de 2030. Posso salvar/);
+      /ajuste em camisa para cliente teste, com entrega em 21 de outubro de 2030. Posso salvar/);
     await intent('NewOrderIntent');
     assert.match(await intent('NewOrderIntent', { details: 'barra de calça para Cliente Teste para 6a que vem' }),
-      /barra de calça para Cliente Teste, com entrega em 25 de outubro de 2030. Posso salvar/);
+      /ajuste em barra de calça para cliente teste, com entrega em 25 de outubro de 2030. Posso salvar/);
     await intent('NewOrderIntent');
     assert.match(await intent('HemDetailsIntent', { details: 'calça para Cliente Teste para 6a que vem' }),
-      /barra de calça para Cliente Teste, com entrega em 25 de outubro de 2030. Posso salvar/);
+      /ajuste em barra de calça para cliente teste, com entrega em 25 de outubro de 2030. Posso salvar/);
     await intent('NewOrderIntent');
     assert.match(await intent('AdjustmentDetailsIntent', { details: 'barra de calça para a Cliente Teste daqui duas semanas' }),
-      /ajuste em barra de calça para Cliente Teste, com entrega em 1 de novembro de 2030. Posso salvar/);
+      /ajuste em barra de calça para cliente teste, com entrega em 1 de novembro de 2030. Posso salvar/);
     await intent('NewOrderIntent');
     assert.match(await intent('NewOrderIntent', { details: 'troca de zíper para Cliente Teste para daqui a 3 dias' }),
-      /troca de zíper para Cliente Teste, com entrega em 21 de outubro de 2030. Posso salvar/);
+      /troca de zíper para cliente teste, com entrega em 21 de outubro de 2030. Posso salvar/);
     assert.deepEqual((await (await call('/v1/orders?dueDate=2030-10-21')).json()).orders, []);
     await intent('NewOrderIntent');
     assert.match(await intent('NewOrderIntent', { details: 'meus pedidos de hoje' }), /Não há entregas pendentes para hoje/);
@@ -118,7 +118,7 @@ test('D1, app e skill compartilham o mesmo fluxo de encomendas', async () => {
     assert.match(await intent('NewOrderIntent', { details: 'A Cliente Teste trouxe uma calça; combinei de fazer a barra em duas semanas' }), /1 de novembro de 2030.*Posso salvar/);
     assert.deepEqual((await (await call('/v1/orders?dueDate=2030-11-01')).json()).orders, []);
     modelAnswer = { action: 'draft', dueDate: '2030-11-02' };
-    assert.match(await intent('RefineOrderIntent', { details: 'ficou para o dia seguinte' }), /barra de calça para Cliente Teste.*2 de novembro de 2030.*Posso salvar/);
+    assert.match(await intent('RefineOrderIntent', { details: 'ficou para o dia seguinte' }), /ajuste em barra de calça para cliente teste.*2 de novembro de 2030.*Posso salvar/);
     const beforeConfirm = modelCalls;
     assert.match(await intent('AMAZON.YesIntent'), /Salvei/);
     assert.equal(modelCalls, beforeConfirm);
@@ -162,20 +162,49 @@ test('D1, app e skill compartilham o mesmo fluxo de encomendas', async () => {
     await open();
     modelAnswer = { action: 'draft', customer: 'Lia', service: 'ajustar saia', dueDate: '2020-01-01' };
     assert.match(await say('a Lia trouxe uma saia'), /Para quando/);
-    assert.match(await say('sexta que vem'), /ajustar saia para Lia.*25 de outubro.*Posso salvar/);
+    assert.match(await say('sexta que vem'), /ajuste em saia para lia.*25 de outubro.*Posso salvar/);
     modelAnswer = { action: 'draft', customer: 'Lívia' };
-    assert.match(await say('não, o nome é Lívia'), /ajustar saia para Lívia.*25 de outubro.*Posso salvar/);
+    assert.match(await say('não, o nome é Lívia'), /ajuste em saia para lívia.*25 de outubro.*Posso salvar/);
     modelAnswer = { action: 'unknown' };
-    assert.match(await say('que horas são'), /Não entendi.*Lívia.*Posso salvar/);
-    assert.match(await intent('AMAZON.FallbackIntent'), /Não entendi.*Lívia.*Posso salvar/);
+    assert.match(await say('que horas são'), /Não entendi.*lívia.*Posso salvar/);
+    assert.match(await intent('AMAZON.FallbackIntent'), /Não entendi.*lívia.*Posso salvar/);
     assert.deepEqual((await (await call(`/v1/orders?${new URLSearchParams({ customer: 'livia' })}`)).json()).orders, []);
 
     // Sem IA (cota esgotada ou falha), as perguntas ainda completam um pedido.
     modelAnswer = 'inválido';
     await open();
     assert.match(await say('barra de calça para sexta'), /nome da cliente/);
-    assert.match(await say('é a Bruna'), /barra de calça para Bruna.*25 de outubro.*Posso salvar/);
+    assert.match(await say('é a Bruna'), /ajuste em barra de calça para bruna.*25 de outubro.*Posso salvar/);
     assert.match(await say('sim'), /Salvei/);
+
+    // Cliente e serviço são separados pelo contexto e gravados no mesmo padrão, com ou sem a IA.
+    const latest = async () => (await (await call('/v1/orders')).json()).orders[0];
+    const fixed = { customer: 'giovanna', service: 'ajuste em barra de calça', dueDate: '2030-10-19' };
+    const phrase = 'estou com 1 serviço para fazer barra de calça da Giovanna para amanhã';
+    for (const answer of [
+      'inválido',
+      { action: 'draft', customer: 'Giovanna', service: 'Barra de calça', dueDate: '2030-10-19' }
+    ]) {
+      modelAnswer = answer;
+      await open();
+      assert.match(await say(phrase), /^ajuste em barra de calça para giovanna, com entrega em 19 de outubro/);
+      await say('sim');
+      const { customer, service, dueDate } = await latest();
+      assert.deepEqual({ customer, service, dueDate }, fixed);
+    }
+    modelAnswer = { action: 'draft', customer: 'fazer barra de calça da giovanna', service: 'estou com 1 serviço', dueDate: '2030-10-19' };
+    await open();
+    assert.match(await say(phrase), /Diga o serviço e o nome da cliente/);
+    modelAnswer = 'inválido';
+    for (const [spoken, expected] of [
+      ['tenho uma camisa para ajustar para Ana para amanhã', /para ana, com entrega/],
+      ['ajuste de vestido para Joana para amanhã', /^ajuste em vestido para joana, com/],
+      ['troca de zíper na jaqueta do Pedro para amanhã', /^troca de zíper na jaqueta para pedro, com/],
+      ['barra da calça para amanhã', /nome da cliente/]
+    ]) {
+      await open();
+      assert.match(await say(spoken), expected);
+    }
     const failing = createVoiceAgent({ async run() { throw new Error('cota esgotada'); } });
     assert.equal(await failing({ utterance: 'teste', localDate: '2030-10-18', context: {} }), null);
   } finally {

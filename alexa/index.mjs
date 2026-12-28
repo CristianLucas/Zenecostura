@@ -114,18 +114,49 @@ function validDay(value) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+const workWords = new Set(('servico pedido encomenda trabalho peca roupa barra bainha ajuste ajustar aperto apertar alargar encurtar troca trocar '
+  + 'conserto consertar costura costurar remendo remendar reforma reformar fazer pregar ziper botao elastico manga cos '
+  + 'calca camisa camiseta blusa vestido saia short bermuda jaqueta casaco terno paleto cortina uniforme lencol').split(' '));
+
+function hasWorkWord(text) {
+  return normalize(text).split(' ').some(word => workWords.has(word) || workWords.has(word.replace(/s$/, '')));
+}
+
+// Um nome de cliente tem poucas palavras, sem números nem termos de costura.
+function customerName(text) {
+  const name = (text ?? '').trim().replace(/^(?:(?:para|pra|da|do|de|a|o)\s+)+/iu, '').toLowerCase();
+  return /^[\p{L}'’.-]+(?: [\p{L}'’.-]+){0,4}$/u.test(name) && !hasWorkWord(name) ? name : '';
+}
+
+// Padrão gravado: só o trabalho e a peça, em minúsculas, como "ajuste em camisa" ou "ajuste em barra de calça".
+function serviceName(text) {
+  const service = (text ?? '').trim().toLowerCase()
+    .replace(/^(?:eu )?(?:estou com|tô com|tenho|chegou|recebi|peguei|quero|queria|preciso(?: de)?|anota|registra|cadastra|coloca|marca)\s+/u, '')
+    .replace(/^(?:(?:\d+|um|uma|o|a|mais um|mais uma|novo|nova)\s+)*(?:serviço|pedido|encomenda|trabalho)s?(?:\s+(?:de|para|pra|é)(?=\s|$))?\s*/u, '')
+    .replace(/^(?:(?:de|para|pra|fazer|um|uma|o|a)\s+)+/u, '')
+    .replace(/^ajust(?:e|ar)\s+(?:(?:de|do|da|no|na|em|o|a)\s+)?/u, 'ajuste em ')
+    .replace(/^(?=(?:barra|bainha)\b)/u, 'ajuste em ').trim();
+  return service.length > 2 && service.length <= 240 && service !== 'ajuste em' ? service : '';
+}
+
 function parseOrder(description, referenceDay) {
   const duration = /\s+(?:para\s+)?(daqui\s+.+)$/iu.exec(description);
-  const parts = (duration ? description.slice(0, duration.index) : description).trim().split(/\s+para\s+/iu);
-  const last = parts.at(-1);
-  const dueDate = duration ? relativeDelivery(duration[1], referenceDay)
-    : parts.length > 2 ? relativeDelivery(last, referenceDay) : null;
-  const onlyDate = !duration && parts.length === 2 ? relativeDelivery(last, referenceDay) : null;
-  if (onlyDate) return { service: parts[0].trim().slice(0, 240), customer: '', dueDate: onlyDate };
-  if (!duration && parts.length > 2 && (dueDate || /^(?:o dia\b|dia\b|\d|a semana\b|semana\b)/iu.test(last))) parts.pop();
-  const customer = parts.length > 1 ? parts.pop().trim().replace(/^[ao]\s+/iu, '') : '';
-  const service = parts.join(' para ').trim();
-  return customer && service && service.length <= 240 && customer.length <= 100 ? { service, customer, dueDate } : null;
+  const parts = (duration ? description.slice(0, duration.index) : description).trim().split(/\s+(?:para|pra)\s+/iu);
+  let dueDate = duration ? relativeDelivery(duration[1], referenceDay) : null;
+  if (!duration && parts.length > 1) {
+    dueDate = relativeDelivery(parts.at(-1), referenceDay);
+    if (dueDate || /^(?:o dia\b|dia\b|\d|a semana\b|semana\b)/iu.test(parts.at(-1))) parts.pop();
+  }
+  let customer = parts.length > 1 ? customerName(parts.at(-1)) : '';
+  if (customer) parts.pop();
+  else {
+    // "barra de calça da Giovanna": o nome vem depois do último "da" ou "do".
+    const owner = /^(.+)\s+(?:da|do)\s+(.+)$/iu.exec(parts.at(-1));
+    customer = customerName(owner?.[2]);
+    if (customer) parts[parts.length - 1] = owner[1];
+  }
+  const service = serviceName(parts.map(part => part.trim()).filter(part => serviceName(part)).join(' para '));
+  return service && hasWorkWord(service) || customer ? { service, customer, dueDate } : null;
 }
 
 async function callApi(env, fetchApi, method, path, body) {
@@ -244,9 +275,11 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
 
       const drafting = ['details', 'date', 'confirmCreate'].includes(state.stage);
       const draft = drafting ? state : { requestId };
+      // Só a frase do repertório fixo dispensa a IA; as demais dependem do contexto.
+      const fixedPhrase = /^(?:ajuste em|barra de|troca de|conserto de|conserto em) /.test(normalize(description));
       const parsed = !looking && state.stage !== 'confirmUpdate' && name !== 'RefineOrderIntent' && !commandPhrase.test(normalize(details))
         ? parseOrder(description, referenceDay) : null;
-      if (parsed?.customer && parsed.dueDate) return continueDraft({ ...draft, ...parsed });
+      if (fixedPhrase && parsed?.service && parsed.customer && parsed.dueDate) return continueDraft({ ...draft, ...parsed });
 
       const { action, service, customer, dueDate, orderId, question } = state;
       const understood = await interpret?.({
@@ -270,16 +303,18 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
             dueDate: upcoming(understood.dueDate) || (pendingAction ? dueDate : '')
           });
         }
+        // Quando a pergunta foi o nome, a resposta curta vale mesmo se parecer termo de costura.
+        const askedName = state.stage === 'details' && service && !customer;
         return continueDraft({
           requestId,
-          service: understood.service || draft.service,
-          customer: understood.customer || draft.customer,
+          service: serviceName(understood.service) || draft.service,
+          customer: customerName(understood.customer) || (askedName && shortName(understood.customer).toLowerCase()) || draft.customer,
           dueDate: upcoming(understood.dueDate) || draft.dueDate
         });
       }
-      if (parsed) return continueDraft({ ...draft, ...parsed, customer: parsed.customer || draft.customer, dueDate: parsed.dueDate || draft.dueDate });
+      if (parsed) return continueDraft({ ...draft, service: parsed.service || draft.service, customer: parsed.customer || draft.customer, dueDate: parsed.dueDate || draft.dueDate });
       const literal = commandPhrase.test(normalize(details)) ? '' : shortName(details);
-      if (literal && state.stage === 'details' && service && !customer) return continueDraft({ ...state, customer: literal });
+      if (literal && state.stage === 'details' && service && !customer) return continueDraft({ ...state, customer: literal.toLowerCase() });
       if (literal && looking && byAction[action] && !orderId && !customer) return byAction[action]({ customer: literal, dueDate });
       return notUnderstood();
     }

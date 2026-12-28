@@ -8,6 +8,8 @@ import { createVoiceAgent } from '../src/voice-agent.js';
 
 const token = 'token-local-apenas-para-esta-conversa';
 const conversations = [
+  ['estou com 1 serviço para fazer barra de calça da Giovanna para amanhã', 'cancelar'],
+  ['tenho uma camisa do Carlos pra apertar até sábado', 'cancelar'],
   ['a Maria trouxe uma calça pra fazer a barra', 'pode ser sexta que vem', 'não, o nome é Mariana', 'sim'],
   ['quero registrar um vestido da Joana pra apertar, fica pronto amanhã', 'isso'],
   ['a barra da Giovana pode ficar pra sexta', 'sim'],
