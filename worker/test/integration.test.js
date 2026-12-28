@@ -53,6 +53,7 @@ test('D1, app e skill compartilham o mesmo fluxo de encomendas', async () => {
     const handler = makeHandler({ API_URL: origin, ALEXA_TOKEN: alexaToken, ALEXA_SKILL_ID: 'test-skill', ALEXA_USER_ID: 'test-user' }, fetch, interpret);
     let session = {};
     let directives;
+    let ended;
     let requestNumber = 0;
     const intent = async (name, fields = {}, userId = 'test-user') => {
       const result = await handler({
@@ -64,6 +65,7 @@ test('D1, app e skill compartilham o mesmo fluxo de encomendas', async () => {
       });
       session = result.sessionAttributes;
       directives = result.response.directives;
+      ended = result.response.shouldEndSession;
       return result.response.outputSpeech.text;
     };
 
@@ -111,7 +113,7 @@ test('D1, app e skill compartilham o mesmo fluxo de encomendas', async () => {
     assert.deepEqual((await (await call('/v1/orders?dueDate=2030-10-21')).json()).orders, []);
     await intent('NewOrderIntent');
     assert.match(await intent('NewOrderIntent', { details: 'meus pedidos de hoje' }), /Não há entregas pendentes para hoje/);
-    assert.deepEqual(session, {});
+    assert.equal(session.stage, 'more');
 
     await intent('NewOrderIntent');
     modelAnswer = { action: 'draft', customer: 'Cliente Teste', service: 'barra de calça', dueDate: '2030-11-01' };
@@ -205,6 +207,29 @@ test('D1, app e skill compartilham o mesmo fluxo de encomendas', async () => {
       await open();
       assert.match(await say(spoken), expected);
     }
+
+    // Depois de salvar, a skill continua aberta e o segundo pedido não reaproveita o identificador do primeiro.
+    const amanda = 'agendar entrega de serviço de barra de calça para depois de amanhã para Amanda';
+    for (const answer of ['inválido', { action: 'draft', customer: 'Amanda', service: 'barra de calça', dueDate: '2030-10-20' }]) {
+      await open();
+      modelAnswer = 'inválido';
+      await say('ajuste em camisa para Bia para amanhã');
+      assert.match(await say('sim'), /Salvei o pedido \d+\. Mais alguma coisa\?/);
+      assert.equal(ended, false);
+      const first = await latest();
+      assert.equal(first.customer, 'bia');
+      modelAnswer = answer;
+      assert.match(await say(amanda), /^ajuste em barra de calça para amanda, com entrega em 20 de outubro/);
+      assert.match(await say('sim'), /Mais alguma coisa/);
+      const added = await latest();
+      assert.deepEqual([added.id, added.customer], [first.id + 1, 'amanda']);
+      assert.match(await say('sim'), /Pode falar/);
+      await intent('GetOrderIntent', { orderId: String(added.id) });
+      assert.equal(ended, false);
+      assert.match(await say(answer === 'inválido' ? 'não, só isso, obrigado' : 'não'), /Tudo bem/);
+      assert.equal(ended, true);
+    }
+    modelAnswer = 'inválido';
     const failing = createVoiceAgent({ async run() { throw new Error('cota esgotada'); } });
     assert.equal(await failing({ utterance: 'teste', localDate: '2030-10-18', context: {} }), null);
   } finally {

@@ -70,6 +70,11 @@ function ask(state, text, question = text) {
   return result;
 }
 
+// Mantém a skill aberta. O próximo pedido recebe outro requestId, porque este já foi usado.
+function finish(text) {
+  return ask({ stage: 'more' }, `${text} Mais alguma coisa?`, 'Mais alguma coisa?');
+}
+
 function continueDraft({ requestId, service, customer, dueDate }) {
   const draft = { stage: 'details', requestId, service, customer, dueDate };
   if (!service && !customer) return ask(draft, detailsPrompt);
@@ -82,13 +87,17 @@ function continueDraft({ requestId, service, customer, dueDate }) {
 
 const yesWords = new Set(['sim', 'isso', 'mesmo', 'pode', 'salvar', 'salva', 'confirmo', 'confirmar', 'confirma', 'ok', 'certo', 'correto', 'claro', 'esta', 'ta']);
 const noWords = new Set(['nao', 'ainda', 'negativo', 'obrigado', 'obrigada']);
+const closingPhrase = /^(?:nao )?(?:(?:e |era )?so(?: isso)?|(?:mais )?nada(?: mais)?|por enquanto(?: nao| (?:e )?so(?: isso)?)?|obrigad[oa]|tchau|pode fechar|terminei)(?: mesmo)?(?: obrigad[oa])?$/;
 
-function directAnswer(details, confirming) {
+function directAnswer(details, stage) {
+  const confirming = Boolean(stage?.startsWith('confirm'));
+  const more = stage === 'more';
   const phrase = normalize(details);
   const words = phrase.split(' ');
   if (/^(?:cancela|cancelar|para|parar|pare|sair|esquece|deixa (?:para|pra) la)$/.test(phrase)) return 'AMAZON.CancelIntent';
   if (words.includes('nao') && words.every(word => noWords.has(word))) return 'AMAZON.NoIntent';
-  if (confirming && words.every(word => yesWords.has(word))) return 'AMAZON.YesIntent';
+  if (!confirming && closingPhrase.test(phrase)) return 'AMAZON.NoIntent';
+  if ((confirming || more) && words.every(word => yesWords.has(word))) return 'AMAZON.YesIntent';
   return null;
 }
 
@@ -131,8 +140,8 @@ function customerName(text) {
 // Padrão gravado: só o trabalho e a peça, em minúsculas, como "ajuste em camisa" ou "ajuste em barra de calça".
 function serviceName(text) {
   const service = (text ?? '').trim().toLowerCase()
-    .replace(/^(?:eu )?(?:estou com|tô com|tenho|chegou|recebi|peguei|quero|queria|preciso(?: de)?|anota|registra|cadastra|coloca|marca)\s+/u, '')
-    .replace(/^(?:(?:\d+|um|uma|o|a|mais um|mais uma|novo|nova)\s+)*(?:serviço|pedido|encomenda|trabalho)s?(?:\s+(?:de|para|pra|é)(?=\s|$))?\s*/u, '')
+    .replace(/^(?:eu )?(?:estou com|tô com|tenho|chegou|recebi|peguei|quero|queria|preciso(?: de)?|anota|registra|cadastra|coloca|marca|agendar?|agende)\s+/u, '')
+    .replace(/^(?:(?:\d+|um|uma|o|a|mais um|mais uma|novo|nova)\s+)*(?:(?:serviço|pedido|encomenda|trabalho|entrega)s?(?:\s+(?:de|do|da|para|pra|é)(?=\s|$))?\s*)+/u, '')
     .replace(/^(?:(?:de|para|pra|fazer|um|uma|o|a)\s+)+/u, '')
     .replace(/^ajust(?:e|ar)\s+(?:(?:de|do|da|no|na|em|o|a)\s+)?/u, 'ajuste em ')
     .replace(/^(?=(?:barra|bainha)\b)/u, 'ajuste em ').trim();
@@ -144,8 +153,9 @@ function parseOrder(description, referenceDay) {
   const parts = (duration ? description.slice(0, duration.index) : description).trim().split(/\s+(?:para|pra)\s+/iu);
   let dueDate = duration ? relativeDelivery(duration[1], referenceDay) : null;
   if (!duration && parts.length > 1) {
-    dueDate = relativeDelivery(parts.at(-1), referenceDay);
-    if (dueDate || /^(?:o dia\b|dia\b|\d|a semana\b|semana\b)/iu.test(parts.at(-1))) parts.pop();
+    const dayIndex = parts.findLastIndex((part, index) => index && relativeDelivery(part, referenceDay));
+    if (dayIndex > 0) dueDate = relativeDelivery(parts.splice(dayIndex, 1)[0], referenceDay);
+    else if (/^(?:o dia\b|dia\b|\d|a semana\b|semana\b)/iu.test(parts.at(-1))) parts.pop();
   }
   let customer = parts.length > 1 ? customerName(parts.at(-1)) : '';
   if (customer) parts.pop();
@@ -196,7 +206,7 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
     const referenceDay = today(timeZone, new Date(request.timestamp ?? Date.now()));
     const requestId = state.requestId ?? request.requestId;
     const start = { stage: 'details', requestId };
-    const current = state.stage ? state : start;
+    const current = state.stage && state.stage !== 'more' ? state : start;
     const upcoming = value => validDay(value) && value >= referenceDay ? value : '';
     const notUnderstood = () => ask(current, `Não entendi. ${state.question ?? help}`, state.question ?? help);
 
@@ -234,7 +244,7 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
       const { order, reply } = await findOrder('get_order', query);
       if (reply) return reply;
       const status = { recebido: 'recebido', em_andamento: 'em andamento', entregue: 'entregue' }[order.status];
-      return speak(`Pedido ${order.id}: ${order.service} para ${order.customer}. Entrega em ${spokenDate(order.dueDate)}. Status: ${status}.`, {}, true);
+      return finish(`Pedido ${order.id}: ${order.service} para ${order.customer}. Entrega em ${spokenDate(order.dueDate)}. Status: ${status}.`);
     }
 
     async function listDue(dueDay) {
@@ -248,9 +258,9 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
         orders.push(...page.orders.slice(0, 6 - orders.length));
         cursor = page.nextBefore;
       } while (cursor && orders.length < 6);
-      if (!orders.length) return speak(`Não há entregas pendentes para ${deliveryDay}.`, {}, true);
+      if (!orders.length) return finish(`Não há entregas pendentes para ${deliveryDay}.`);
       const summary = orders.slice(0, 5).map(order => `pedido ${order.id}, ${order.service} para ${order.customer}`).join('; ');
-      return speak(`Para ${deliveryDay}: ${summary}.${orders.length > 5 ? ' Você pode ver as demais no aplicativo.' : ''}`, {}, true);
+      return finish(`Para ${deliveryDay}: ${summary}.${orders.length > 5 ? ' Você pode ver as demais no aplicativo.' : ''}`);
     }
 
     const byAction = { change_due: changeDue, get_order: showOrder };
@@ -329,7 +339,7 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
           'O que você precisa? Pode dizer o serviço e a cliente, consultar um pedido ou perguntar pelas entregas.');
       }
       if (name in speechPrefixes && details) {
-        const direct = name === 'NewOrderIntent' ? directAnswer(details, state.stage?.startsWith('confirm')) : null;
+        const direct = name === 'NewOrderIntent' ? directAnswer(details, state.stage) : null;
         if (!direct) return await answerSpeech(name, details);
         name = direct;
       }
@@ -350,12 +360,13 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
             const order = await callApi(env, fetchApi, 'POST', '/v1/orders', {
               requestId: state.requestId, customer: state.customer, service: state.service, dueDate: state.dueDate
             });
-            return speak(`Salvei o pedido ${order.id}.`, {}, true);
+            return finish(`Salvei o pedido ${order.id}.`);
           }
           if (state.stage === 'confirmUpdate') {
             const order = await callApi(env, fetchApi, 'PATCH', `/v1/orders/${state.orderId}`, { dueDate: state.dueDate });
-            return speak(order ? `Atualizei a entrega do pedido ${order.id}.` : 'O pedido não foi encontrado.', {}, true);
+            return finish(order ? `Atualizei a entrega do pedido ${order.id}.` : 'O pedido não foi encontrado.');
           }
+          if (state.stage === 'more') return ask(start, 'Pode falar.');
           return ask(current, state.question ?? help);
         }
         case 'AMAZON.NoIntent':

@@ -2,7 +2,7 @@ const model = '@cf/google/gemma-4-26b-a4b-it';
 const actions = ['draft', 'list_due', 'get_order', 'change_due'];
 const instructions = `Interprete falas em português do Brasil para um ateliê de costura. Responda apenas com um objeto JSON com os campos action, customer, service, dueDate e orderId.
 action:
-- draft: encomenda nova, ou complemento e correção da encomenda que está sendo cadastrada.
+- draft: encomenda nova, inclusive quando a pessoa pede para agendar a entrega de um serviço, ou complemento e correção da encomenda que está sendo cadastrada.
 - change_due: mudar o prazo de uma encomenda que já existe.
 - get_order: consultar uma encomenda que já existe, pelo número ou pela cliente, inclusive o prazo ou se já está pronta.
 - list_due: listar as entregas de um dia. Use hoje se nenhum dia for dito.
