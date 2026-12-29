@@ -401,6 +401,8 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
         utterance: description, localDate: referenceDay,
         context: { question, pendingAction: action, service, customer, dueDate, orderId, status: state.status }
       });
+      // O modelo às vezes soma um dia a mais em "depois de amanhã", então a conta é feita aqui.
+      if (understood?.dueDate && /\bdepois de amanha\b/.test(normalize(details))) understood.dueDate = relativeDelivery('depois de amanha', referenceDay);
       if (understood) {
         const newOrder = understood.action === 'draft' && understood.service && understood.customer;
         const pendingAction = looking || state.stage === 'confirmUpdate' ? state.action : null;

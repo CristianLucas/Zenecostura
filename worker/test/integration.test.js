@@ -253,6 +253,10 @@ test('D1, app e skill compartilham o mesmo fluxo de encomendas', async () => {
       assert.match(await say(answer === 'inválido' ? 'não, só isso, obrigado' : 'não'), /Tudo bem/);
       assert.equal(ended, true);
     }
+    // Uma data errada da IA para "depois de amanhã" é corrigida.
+    session = {};
+    modelAnswer = { action: 'draft', customer: 'Amanda', service: 'barra de calça', dueDate: '2030-10-21' };
+    assert.match(await say(amanda), /com entrega em 20 de outubro/);
     modelAnswer = 'inválido';
 
     // Com a IA lenta ou sem cota, mudanças e consultas não podem virar pedido novo.

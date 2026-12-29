@@ -26,7 +26,7 @@ function calendar(localDate) {
   return Array.from({ length: 15 }, (_, offset) => {
     const day = new Date(`${localDate}T00:00:00Z`);
     day.setUTCDate(day.getUTCDate() + offset);
-    const label = ['hoje, ', 'amanhã, '][offset] ?? '';
+    const label = ['hoje, ', 'amanhã, ', 'depois de amanhã, '][offset] ?? '';
     return `${label}${weekday.format(day)} ${day.toISOString().slice(0, 10)}`;
   }).join('; ');
 }
