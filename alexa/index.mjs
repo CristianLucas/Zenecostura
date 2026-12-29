@@ -1,4 +1,4 @@
-const help = 'Pode falar do seu jeito. Por exemplo: a Maria trouxe uma calça para fazer a barra, para quando está o vestido da Joana, ou entregas de hoje.';
+const help = 'Pode falar do seu jeito. Por exemplo: a Maria trouxe uma calça para fazer a barra, para quando está o vestido da Joana, o pedido 4 está pronto, ou entregas de hoje.';
 
 function speak(text, session = {}, end = false) {
   return {
@@ -85,6 +85,21 @@ function continueDraft({ requestId, service, customer, dueDate }) {
     `${service} para ${customer}, com entrega em ${spokenDate(dueDate)}. Posso salvar?`);
 }
 
+const statusNames = { recebido: 'recebido', em_andamento: 'em andamento', pronto: 'pronto', entregue: 'entregue' };
+const statusPrompt = 'Qual é a situação: em andamento, pronto ou entregue?';
+const statusPhrases = [
+  ['entregue', /\b(?:(?:esta|ta|foi|fo[ir]am) )?(?:entregues?|entreguei|retirad[oa]|retirou|buscou|(?:veio|passou aqui e|passou para|passou pra) (?:buscar|retirar|pegar)|pegou|levou)\b/],
+  ['pronto', /\b(?:(?:esta|estao|ta|ficou|ficaram|foi) )?(?:pront[oa]s?|terminad[oa]|finalizad[oa]|conclu[ií]d[oa])\b|\b(?:terminei|acabei|finalizei|conclui|aprontei)\b/],
+  ['em_andamento', /\b(?:(?:esta|ta) )?em andamento\b|\b(?:comecei|iniciei)\b|\b(?:estou|to) fazendo\b/],
+  ['recebido', /\b(?:(?:esta|ta) )?(?:como )?recebid[oa]\b/]
+];
+
+// Reconhece respostas que só trazem a situação, como "pronto" ou "não, já foi entregue".
+function spokenStatus(details) {
+  const phrase = normalize(details).replace(/^(?:(?:nao|e|ja|como|para|pra|marca|marque|marcar|coloca|muda) )+/, '');
+  return statusPhrases.find(([, pattern]) => pattern.exec(phrase)?.[0] === phrase)?.[0] ?? '';
+}
+
 const yesWords = new Set(['sim', 'isso', 'mesmo', 'pode', 'salvar', 'salva', 'confirmo', 'confirmar', 'confirma', 'ok', 'certo', 'correto', 'claro', 'esta', 'ta']);
 const noWords = new Set(['nao', 'ainda', 'negativo', 'obrigado', 'obrigada']);
 const closingPhrase = /^(?:nao )?(?:(?:e |era )?so(?: isso)?|(?:mais )?nada(?: mais)?|por enquanto(?: nao| (?:e )?so(?: isso)?)?|obrigad[oa]|tchau|pode fechar|terminei)(?: mesmo)?(?: obrigad[oa])?$/;
@@ -132,6 +147,7 @@ function hasWorkWord(text) {
 }
 
 const phraseWords = new Set(('pode ficar ficou fica quer trouxe deixou mandou esta estou ta tem tenho quando como que qual quais pronto pronta '
+  + 'entregue retirou buscou buscar pegou levou terminei acabei finalizei comecei iniciei marca marcar '
   + 'muda mudar passa passar adia adiar altera alterar entrega entregar entregas prazo data').split(' '));
 
 function hasPhraseWord(text) {
@@ -185,7 +201,11 @@ function parseOrder(description, referenceDay) {
   return service && hasWorkWord(service) || customer ? { service, customer, dueDate } : null;
 }
 
-// Sem a IA, reconhece mudanças de prazo e consultas para que nunca virem um pedido novo.
+function workOnly(text) {
+  return normalize(text).split(' ').filter(word => workWords.has(word) && !['servico', 'pedido', 'encomenda', 'roupa', 'peca'].includes(word)).join(' ');
+}
+
+// Sem a IA, reconhece mudanças de prazo, de situação e consultas para que nunca virem um pedido novo.
 function guessAction(details, referenceDay) {
   const phrase = normalize(details);
   const words = phrase.split(' ');
@@ -197,13 +217,32 @@ function guessAction(details, referenceDay) {
   }
   const change = /\b(?:pode ficar|fica|mud(?:a|e|ar)|alter(?:a|e|ar)|pass(?:a|e|ar)|adi(?:a|e|ar)|remarc(?:a|ar))\b/;
   const question = /^(?:pra|para) quando\b|^quando\b|^como (?:esta|ta|ficou|vai)\b|\bja (?:esta|ta|ficou) pront[oa]\b/;
+  // "Já está pronto" pode ser pergunta ou aviso, porque a Alexa não transcreve a interrogação. A confirmação responde aos dois.
+  const situation = dueDate || /\b(?:trouxe|deixou|mandou)\b/.test(phrase) ? null : statusPhrases.find(([, pattern]) => pattern.test(phrase));
+  if (situation && !/^(?:pra |para )?(?:quando|quais|qual|que|o que|como)\b|\b(?:nao|registr(?:a|e|ar)|cadastr(?:a|e|ar)|anot(?:a|e|ar))\b/.test(phrase)) {
+    const [status, pattern] = situation;
+    const filler = /\b(?:ja|como|marc(?:a|ar|ou|que)|coloc(?:a|ar|ou)|coloque|pode|mud(?:a|e|ar)|alter(?:a|e|ar)|o status|a situacao)\b/g;
+    const tidy = text => text.replace(filler, ' ').replace(/ +/g, ' ').trim();
+    const match = pattern.exec(phrase);
+    const before = tidy(phrase.slice(0, match.index));
+    const after = tidy(phrase.slice(match.index + match[0].length));
+    const named = /^(.*?)\b(?:da|do|de) ((?:(?!(?:da|do|de)\b)[a-z]+ ?){1,4})$/.exec(before || after);
+    // "a Giovanna buscou a calça": quem retira vem antes do verbo.
+    const customer = customerName(named?.[2]) || (status === 'entregue' ? customerName(before.replace(/^(?:a|o) /, '')) : '');
+    const item = named ? named[1] : after;
+    return {
+      action: 'change_status', status, customer, dueDate: '',
+      orderId: /\b(?:pedido|numero|encomenda) (\d+)\b/.exec(phrase)?.[1] ?? '',
+      service: customer ? workOnly(item) : ''
+    };
+  }
   const action = question.test(phrase) ? 'get_order' : change.test(phrase) ? 'change_due'
     : /^(?:o que|que|quais|qual|tem)\b.*\b(?:entregar|entregas?|pedidos?|encomendas?)\b/.test(phrase) ? 'list_due' : null;
   if (!action || /\b(?:registr|cadastr|anot)(?:a|e|ar)\b/.test(phrase)) return null;
   const owner = /^(.*?)\b(?:da|do|de) ((?:(?!(?:da|do|de)\b)[a-z]+ ?){1,4})$/.exec(rest.replace(question, '').replace(change, '').trim());
   const orderId = /\b(?:pedido|numero|encomenda) (\d+)\b/.exec(rest)?.[1] ?? '';
   const customer = customerName(owner?.[2]);
-  const service = customer ? normalize(owner[1]).split(' ').filter(word => workWords.has(word) && !['servico', 'pedido', 'encomenda', 'roupa', 'peca'].includes(word)).join(' ') : '';
+  const service = customer ? workOnly(owner[1]) : '';
   return { action, orderId, customer, service, dueDate };
 }
 
@@ -257,7 +296,11 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
       if (!query.customer) return { reply: ask(pending, 'Qual é o número do pedido ou o nome da cliente?') };
       const { orders } = await callApi(env, fetchApi, 'GET', `/v1/orders?${new URLSearchParams({ customer: query.customer })}`);
       const open = orders.filter(order => order.status !== 'entregue');
-      let matches = open.length || action === 'change_due' ? open : orders.slice(0, 1);
+      let matches = open.length || action.startsWith('change') ? open : orders.slice(0, 1);
+      if (query.status) {
+        const unchanged = matches.filter(order => order.status !== query.status);
+        if (unchanged.length) matches = unchanged;
+      }
       if (matches.length > 1 && query.service) {
         const words = normalize(query.service).split(' ').filter(word => word.length > 2);
         const narrowed = matches.filter(order => words.every(word => normalize(order.service).split(' ').includes(word)));
@@ -278,11 +321,28 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
         `Alterar o pedido ${order.id}, ${order.service} de ${order.customer}, para ${spokenDate(query.dueDate)}?`);
     }
 
+    async function changeStatus(query) {
+      const { order, reply } = await findOrder('change_status', query);
+      if (reply) return reply;
+      const target = { action: 'change_status', requestId, orderId: String(order.id) };
+      const label = `pedido ${order.id}, ${order.service} de ${order.customer},`;
+      if (!query.status) return ask({ ...target, stage: 'lookup' }, `O ${label} está como ${statusNames[order.status]}. ${statusPrompt}`, statusPrompt);
+      if (order.status === query.status) return finish(`O ${label} já está como ${statusNames[order.status]}.`);
+      return ask({ ...target, stage: 'confirmUpdate', status: query.status },
+        `O ${label} está como ${statusNames[order.status]}. Posso marcar como ${statusNames[query.status]}?`);
+    }
+
+    async function saveStatus() {
+      const order = await callApi(env, fetchApi, 'PATCH', `/v1/orders/${state.orderId}`, { status: state.status });
+      if (!order) return finish('O pedido não foi encontrado.');
+      const notice = order.status === 'pronto' ? ` Para avisar ${order.customer}, toque em Avisar pelo WhatsApp no aplicativo.` : '';
+      return finish(`Marquei o pedido ${order.id} como ${statusNames[order.status]}.${notice}`);
+    }
+
     async function showOrder(query) {
       const { order, reply } = await findOrder('get_order', query);
       if (reply) return reply;
-      const status = { recebido: 'recebido', em_andamento: 'em andamento', entregue: 'entregue' }[order.status];
-      return finish(`Pedido ${order.id}: ${order.service} para ${order.customer}. Entrega em ${spokenDate(order.dueDate)}. Status: ${status}.`);
+      return finish(`Pedido ${order.id}: ${order.service} para ${order.customer}. Entrega em ${spokenDate(order.dueDate)}. Status: ${statusNames[order.status]}.`);
     }
 
     async function listDue(dueDay) {
@@ -301,7 +361,7 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
       return finish(`Para ${deliveryDay}: ${summary}.${orders.length > 5 ? ' Você pode ver as demais no aplicativo.' : ''}`);
     }
 
-    const byAction = { change_due: changeDue, get_order: showOrder };
+    const byAction = { change_due: changeDue, change_status: changeStatus, get_order: showOrder };
 
     function answerDay(day) {
       if (state.stage === 'lookup' && state.action === 'list_due') return listDue(day);
@@ -315,13 +375,19 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
     async function answerSpeech(name, details) {
       const description = speechPrefixes[name] + details.replace(/^(?:o pedido|a encomenda) (?:é|e)\s+/iu, '');
       if (/^(?:quais sao (?:os |as )?)?(?:meus )?(?:pedidos|encomendas|entregas) de hoje$/.test(normalize(details))) return listDue(referenceDay);
+      const { action, service, customer, dueDate, orderId, question } = state;
       const day = spokenDay(details, referenceDay);
       const nothingYet = ['details', 'more', undefined].includes(state.stage) && !state.service && !state.customer;
       if (day && nothingYet && /^(?:muda|mudar|passa|passar)\b/.test(normalize(details))) return changeDue({ dueDate: day });
       if (day) return answerDay(day);
       const looking = state.stage === 'lookup';
+      if (state.action === 'change_status' && (looking || state.stage === 'confirmUpdate')) {
+        const status = spokenStatus(details);
+        if (status && status === state.status && state.stage === 'confirmUpdate') return saveStatus();
+        if (status) return changeStatus({ orderId: state.orderId, customer, service, status });
+      }
       const number = looking && byAction[state.action] ? spokenNumber(details) : '';
-      if (number) return byAction[state.action]({ orderId: number, dueDate: state.dueDate });
+      if (number) return byAction[state.action]({ orderId: number, dueDate, status: state.status });
 
       const drafting = ['details', 'date', 'confirmCreate'].includes(state.stage);
       const draft = drafting ? state : { requestId };
@@ -331,10 +397,9 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
         ? parseOrder(description, referenceDay) : null;
       if (fixedPhrase && parsed?.service && parsed.customer && parsed.dueDate) return continueDraft({ ...draft, ...parsed });
 
-      const { action, service, customer, dueDate, orderId, question } = state;
       const understood = await interpret?.({
         utterance: description, localDate: referenceDay,
-        context: { question, pendingAction: action, service, customer, dueDate, orderId }
+        context: { question, pendingAction: action, service, customer, dueDate, orderId, status: state.status }
       });
       if (understood) {
         const newOrder = understood.action === 'draft' && understood.service && understood.customer;
@@ -350,7 +415,8 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
             orderId: understood.orderId || (sameOrder ? orderId : ''),
             customer: understood.customer || (sameOrder ? customer : ''),
             service: understood.service || (pendingAction ? service : ''),
-            dueDate: upcoming(understood.dueDate) || (pendingAction ? dueDate : '')
+            dueDate: upcoming(understood.dueDate) || (pendingAction ? dueDate : ''),
+            status: understood.status || (pendingAction === target ? state.status : '')
           });
         }
         // Quando a pergunta foi o nome, a resposta curta vale mesmo se parecer termo de costura.
@@ -372,7 +438,7 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
       if (parsed) return continueDraft({ ...draft, service: parsed.service || draft.service, customer: parsed.customer || draft.customer, dueDate: parsed.dueDate || draft.dueDate });
       const literal = commandPhrase.test(normalize(details)) ? '' : shortName(details);
       if (literal && state.stage === 'details' && service && !customer) return continueDraft({ ...state, customer: literal.toLowerCase() });
-      if (literal && looking && byAction[action] && !orderId && !customer) return byAction[action]({ customer: literal, dueDate });
+      if (literal && looking && byAction[action] && !orderId && !customer) return byAction[action]({ customer: literal, dueDate, status: state.status });
       return notUnderstood();
     }
 
@@ -398,6 +464,8 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
           return await answerDay(date);
         case 'UpdateOrderDateIntent':
           return await changeDue({ orderId, dueDate: validDay(date) ? date : '' });
+        case 'UpdateOrderStatusIntent':
+          return await changeStatus({ orderId, status: spokenStatus(slot('status')) });
         case 'GetOrderIntent':
           return await showOrder({ orderId });
         case 'TodayOrdersIntent':
@@ -409,6 +477,7 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
             });
             return finish(`Salvei o pedido ${order.id}.`);
           }
+          if (state.stage === 'confirmUpdate' && state.action === 'change_status') return await saveStatus();
           if (state.stage === 'confirmUpdate') {
             const order = await callApi(env, fetchApi, 'PATCH', `/v1/orders/${state.orderId}`, { dueDate: state.dueDate });
             return finish(order ? `Atualizei a entrega do pedido ${order.id}.` : 'O pedido não foi encontrado.');
@@ -418,6 +487,7 @@ export function makeHandler(env, fetchApi = fetch, interpret) {
         }
         case 'AMAZON.NoIntent':
           if (state.stage === 'confirmCreate') return ask(state, 'O que você quer corrigir? Se preferir desistir, diga cancelar.');
+          if (state.stage === 'confirmUpdate' && state.action === 'change_status') return finish('Certo, não mudei o pedido.');
           if (state.stage === 'confirmUpdate') {
             return ask({ stage: 'lookup', action: 'change_due', requestId, orderId: state.orderId },
               'Para qual dia fica a entrega? Se preferir desistir, diga cancelar.');

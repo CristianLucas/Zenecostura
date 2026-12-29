@@ -2,7 +2,13 @@
 
 App Android para cadastrar e acompanhar encomendas, com uma API em Cloudflare Workers e um banco Cloudflare D1. A skill da Alexa consulta e altera os mesmos pedidos.
 
-Cada pedido tem número, cliente, serviço, previsão de entrega e status. O app permite registrar encomendas, mudar a previsão e editar o status. A skill em português do Brasil permite registrar, consultar, mudar a previsão e listar as entregas pendentes de um dia, com frases livres.
+Cada pedido tem número, cliente, serviço, previsão de entrega, status (recebido, em andamento, pronto ou entregue) e um telefone opcional. O app permite registrar encomendas, mudar a previsão e editar o status. A skill em português do Brasil permite registrar, consultar, mudar a previsão e listar as entregas pendentes de um dia, com frases livres.
+
+## Avisar o cliente
+
+Ao salvar um pedido como **Pronto** no app, o WhatsApp abre na conversa do cliente com a mensagem escrita, e a pessoa só toca em enviar. O botão **Avisar pelo WhatsApp** fica no pedido enquanto ele estiver pronto, inclusive quando o status foi mudado pela Alexa. Sem telefone cadastrado, o WhatsApp pede para escolher o contato. O telefone é salvo com DDD e código do país, e números sem código são tratados como brasileiros.
+
+Pela Alexa, diga “o pedido 4 está pronto”, “terminei a barra da Giovana” ou “a Maria já veio buscar o vestido”. O status só muda depois de um “sim”. A Alexa não envia a mensagem.
 
 ## Testar no Windows
 
@@ -53,6 +59,6 @@ No simulador, diga “abrir meu ateliê” e fale livremente depois da pergunta 
 
 ## Agente de voz
 
-`worker/src/voice-agent.js` usa o Cloudflare Workers AI para transformar a fala em uma ação com cliente, serviço, data e número. O modelo só interpreta a frase. O código em `alexa/index.mjs` valida os dados, procura a encomenda e pergunta o que falta. Cadastros e mudanças de data só são gravados depois de um “sim”, que é reconhecido sem a IA. Depois de cada operação, a skill pergunta “Mais alguma coisa?” e continua aberta até um “não”.
+`worker/src/voice-agent.js` usa o Cloudflare Workers AI para transformar a fala em uma ação com cliente, serviço, data e número. O modelo só interpreta a frase. O código em `alexa/index.mjs` valida os dados, procura a encomenda e pergunta o que falta. Cadastros e mudanças de data ou de status só são gravados depois de um “sim”, que é reconhecido sem a IA. Depois de cada operação, a skill pergunta “Mais alguma coisa?” e continua aberta até um “não”.
 
 Se a IA falhar, demorar mais de 5,5 segundos ou esgotar a cota gratuita diária, a skill continua com os comandos fixos e com perguntas diretas. As falas enviadas ao modelo podem conter nomes de clientes.

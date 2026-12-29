@@ -17,7 +17,10 @@ const conversations = [
   ['muda a encomenda da Paula pra depois de amanhã', 'o pedido 3', 'pode'],
   ['pra quando ficou a barra da Giovanna'],
   ['o que eu tenho pra entregar amanhã'],
-  ['o vestido da Paula já está pronto?'],
+  ['como está o vestido da Paula'],
+  ['o vestido da Paula já está pronto', 'sim', 'a Paula já veio buscar o vestido', 'pode', 'só isso'],
+  ['terminei a barra da Giovanna', 'não', 'comecei o zíper da Paula', 'sim', 'só isso'],
+  ['o pedido 1 está pronto', 'sim', 'só isso'],
   ['troca de zíper na jaqueta do seu Antônio', 'daqui duas semanas', 'cancelar'],
   ['qual a previsão do tempo']
 ];
@@ -25,8 +28,10 @@ const conversations = [
 const { env, dispose } = await getPlatformProxy({ persist: false });
 let failures = 0;
 try {
-  const migration = await readFile(new URL('../migrations/0001_orders.sql', import.meta.url), 'utf8');
-  await env.DB.batch(migration.split(';').map(sql => sql.trim()).filter(Boolean).map(sql => env.DB.prepare(sql)));
+  for (const file of ['0001_orders.sql', '0002_ready_status_and_phone.sql']) {
+    const migration = await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8');
+    await env.DB.batch(migration.split(';').map(sql => sql.trim()).filter(Boolean).map(sql => env.DB.prepare(sql)));
+  }
   const insert = env.DB.prepare('INSERT INTO orders (request_id, customer, service, due_date) VALUES (?, ?, ?, ?)');
   await env.DB.batch([
     insert.bind('a', 'Giovanna', 'Barra de calça', '2030-12-01'),

@@ -1,7 +1,7 @@
 import { alexaEndpoint } from './alexa-endpoint.js';
 
-const columns = 'id, customer, service, due_date AS dueDate, status, created_at AS createdAt, updated_at AS updatedAt';
-const statuses = new Set(['recebido', 'em_andamento', 'entregue']);
+const columns = 'id, customer, service, due_date AS dueDate, status, phone, created_at AS createdAt, updated_at AS updatedAt';
+const statuses = new Set(['recebido', 'em_andamento', 'pronto', 'entregue']);
 
 class RequestError extends Error {
   constructor(status, message) {
@@ -48,6 +48,24 @@ function dueDate(value) {
   return value;
 }
 
+// Guarda só os dígitos com o código do país, no formato que o link do WhatsApp exige.
+function phoneNumber(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const text = typeof value === 'string' && value.length <= 40 ? value.trim() : '-';
+  if (!text) return null;
+  if (/^\+?[\d\s().-]+$/.test(text)) {
+    let digits = text.replace(/\D/g, '');
+    const foreign = text.startsWith('+') && !digits.startsWith('55');
+    if (foreign && /^[1-9]\d{7,14}$/.test(digits)) return digits;
+    if (!foreign) {
+      digits = digits.replace(/^0+/, '');
+      if (/^55\d{10,11}$/.test(digits)) digits = digits.slice(2);
+      if (/^[1-9][1-9](?:9\d{8}|[2-9]\d{7})$/.test(digits)) return `55${digits}`;
+    }
+  }
+  throw new RequestError(400, 'Informe o telefone com DDD, como (11) 91234-5678.');
+}
+
 async function readText(request, maxBytes) {
   const reader = request.body?.getReader();
   if (!reader) throw new RequestError(400, 'Envie um objeto JSON.');
@@ -84,9 +102,10 @@ async function createOrder(db, request) {
   const customer = requiredText(body.customer, 100, 'Cliente');
   const service = requiredText(body.service, 240, 'Serviço');
   const date = dueDate(body.dueDate);
-  const inserted = await db.prepare(`INSERT INTO orders (request_id, customer, service, due_date)
-    VALUES (?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING RETURNING ${columns}`)
-    .bind(requestId, customer, service, date).first();
+  const phone = phoneNumber(body.phone);
+  const inserted = await db.prepare(`INSERT INTO orders (request_id, customer, service, due_date, phone)
+    VALUES (?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING RETURNING ${columns}`)
+    .bind(requestId, customer, service, date, phone).first();
   if (inserted) return json(inserted, 201);
 
   const existing = await db.prepare(`SELECT ${columns} FROM orders WHERE request_id = ?`).bind(requestId).first();
@@ -136,6 +155,7 @@ async function updateOrder(db, request, id) {
     ['customer', 'customer', value => requiredText(value, 100, 'Cliente')],
     ['service', 'service', value => requiredText(value, 240, 'Serviço')],
     ['dueDate', 'due_date', dueDate],
+    ['phone', 'phone', phoneNumber],
     ['status', 'status', value => {
       if (!statuses.has(value)) throw new RequestError(400, 'Status inválido.');
       return value;

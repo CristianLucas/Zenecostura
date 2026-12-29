@@ -17,9 +17,15 @@
         {"name":"OrderDateIntent","slots":[{"name":"date","type":"AMAZON.DATE"}],"samples":["entrega {date}","entrega para {date}","para {date}"]},
         {"name":"GetOrderIntent","slots":[{"name":"orderId","type":"AMAZON.NUMBER"}],"samples":["consultar pedido {orderId}","como está o pedido {orderId}"]},
         {"name":"UpdateOrderDateIntent","slots":[{"name":"orderId","type":"AMAZON.NUMBER"},{"name":"date","type":"AMAZON.DATE"}],"samples":["alterar entrega do pedido {orderId} para {date}","mudar a entrega do pedido {orderId} para {date}"]},
+        {"name":"UpdateOrderStatusIntent","slots":[{"name":"orderId","type":"AMAZON.NUMBER"},{"name":"status","type":"ORDER_STATUS"}],"samples":["o pedido {orderId} está {status}","o pedido {orderId} ficou {status}","o pedido {orderId} foi {status}","marcar pedido {orderId} como {status}","marcar o pedido {orderId} como {status}","marca o pedido {orderId} como {status}","mudar o status do pedido {orderId} para {status}"]},
         {"name":"TodayOrdersIntent","samples":["entregas de hoje","quais são as entregas de hoje","o que tenho para entregar hoje","meus pedidos de hoje","pedidos de hoje","quais são os meus pedidos de hoje","encomendas de hoje"]}
       ],
-      "types": []
+      "types": [{"name":"ORDER_STATUS","values":[
+        {"name":{"value":"recebido"}},
+        {"name":{"value":"em andamento"}},
+        {"name":{"value":"pronto","synonyms":["pronta","terminado","finalizado","concluído"]}},
+        {"name":{"value":"entregue","synonyms":["retirado"]}}
+      ]}]
     },
     "dialog": {
       "delegationStrategy": "SKILL_RESPONSE",

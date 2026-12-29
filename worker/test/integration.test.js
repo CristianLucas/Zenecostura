@@ -24,8 +24,19 @@ test('D1, app e skill compartilham o mesmo fluxo de encomendas', async () => {
   });
 
   try {
-    const migration = await readFile(new URL('../migrations/0001_orders.sql', import.meta.url), 'utf8');
-    await env.DB.batch(migration.split(';').map(sql => sql.trim()).filter(Boolean).map(sql => env.DB.prepare(sql)));
+    const migrate = async file => {
+      const migration = await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8');
+      await env.DB.batch(migration.split(';').map(sql => sql.trim()).filter(Boolean).map(sql => env.DB.prepare(sql)));
+    };
+    // A segunda migração recria a tabela e não pode perder nem renumerar pedidos.
+    await migrate('0001_orders.sql');
+    await env.DB.prepare(`INSERT INTO orders (id, request_id, customer, service, due_date, status, created_at, updated_at)
+      VALUES (7, 'antigo', 'Antiga', 'Barra', '2029-01-01', 'entregue', 'criado', 'alterado')`).run();
+    const before = await env.DB.prepare('SELECT * FROM orders').all();
+    await migrate('0002_ready_status_and_phone.sql');
+    const after = await env.DB.prepare('SELECT * FROM orders').all();
+    assert.deepEqual(after.results.map(({ phone, ...rest }) => rest), before.results);
+    assert.equal(after.results[0].phone, null);
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const origin = `http://127.0.0.1:${server.address().port}`;
@@ -43,6 +54,19 @@ test('D1, app e skill compartilham o mesmo fluxo de encomendas', async () => {
     const repeat = await call('/v1/orders', 'POST', order);
     assert.equal(repeat.status, 200);
     assert.equal((await repeat.json()).id, saved.id);
+    assert.equal(saved.id, 8);
+
+    // O telefone é opcional e fica só com dígitos e código do país.
+    assert.equal(saved.phone, null);
+    const patch = body => call(`/v1/orders/${saved.id}`, 'PATCH', body);
+    for (const [typed, stored] of [
+      ['(11) 91234-5678', '5511912345678'], ['+55 11 91234-5678', '5511912345678'], ['011 3123-4567', '551131234567'],
+      ['55 99123-4567', '5555991234567'], ['+351 912 345 678', '351912345678'], ['', null], [null, null]
+    ]) assert.equal((await (await patch({ phone: typed })).json()).phone, stored, typed);
+    for (const invalid of ['91234-5678', 'abc', 11912345678, '+55 123']) assert.equal((await patch({ phone: invalid })).status, 400);
+    await patch({ phone: '11 91234-5678' });
+    assert.equal((await (await patch({ status: 'pronto' })).json()).phone, '5511912345678');
+    assert.equal((await patch({ status: 'recebido', phone: '' })).status, 200);
 
     let modelAnswer = null;
     let modelCalls = 0;
@@ -240,7 +264,16 @@ test('D1, app e skill compartilham o mesmo fluxo de encomendas', async () => {
       [`passa o pedido ${berenice} para amanhã`, new RegExp(`Alterar o pedido ${berenice},.*19 de outubro`)],
       ['muda a entrega para sexta', /número do pedido ou o nome da cliente/],
       ['pra quando ficou a barra da Berenice', new RegExp(`Pedido ${berenice}:`)],
-      ['a calça da Berenice já está pronta', new RegExp(`Pedido ${berenice}:`)],
+      ['como está a calça da Berenice', new RegExp(`Pedido ${berenice}:`)],
+      ['a calça da Berenice já está pronta', new RegExp(`pedido ${berenice},.*está como recebido. Posso marcar como pronto`)],
+      ['terminei a barra da Berenice', new RegExp(`pedido ${berenice},.*marcar como pronto`)],
+      ['a barra de calça da Berenice ficou pronta', new RegExp(`pedido ${berenice},.*marcar como pronto`)],
+      [`o pedido ${berenice} está pronto`, new RegExp(`pedido ${berenice},.*marcar como pronto`)],
+      [`marca o pedido ${berenice} como em andamento`, new RegExp(`pedido ${berenice},.*marcar como em andamento`)],
+      ['comecei a calça da Berenice', new RegExp(`pedido ${berenice},.*marcar como em andamento`)],
+      ['a Berenice já veio buscar a calça', new RegExp(`pedido ${berenice},.*marcar como entregue`)],
+      ['a Berenice buscou', new RegExp(`pedido ${berenice},.*marcar como entregue`)],
+      ['está pronto', /número do pedido ou o nome da cliente/],
       ['o que eu tenho pra entregar depois de amanhã', /Para 20 de outubro de 2030: pedido/],
       ['tenho uma camisa do Carlos pra apertar até sábado', /^ajuste em camisa para carlos, com entrega em 19 de outubro/],
       ['a Maria trouxe uma calça pra fazer a barra', /Para quando/],
@@ -250,6 +283,35 @@ test('D1, app e skill compartilham o mesmo fluxo de encomendas', async () => {
       assert.match(await say(spoken), expected, spoken);
     }
     assert.equal((await latest()).id, total);
+
+    // Status por voz: só grava depois do sim, com ou sem a IA.
+    const statusOf = async id => (await (await call(`/v1/orders/${id}`)).json()).status;
+    for (const answer of ['inválido', { action: 'change_status', customer: 'Berenice', service: 'calça', status: 'pronto' }]) {
+      await call(`/v1/orders/${berenice}`, 'PATCH', { status: 'recebido' });
+      session = {};
+      modelAnswer = answer;
+      await say('a calça da Berenice está pronta');
+      assert.equal(await statusOf(berenice), 'recebido');
+      assert.match(await say('não'), /não mudei.*Mais alguma coisa/);
+      await say('a calça da Berenice está pronta');
+      assert.match(await say('sim'), /como pronto.*WhatsApp.*Mais alguma coisa/);
+      assert.equal(await statusOf(berenice), 'pronto');
+      assert.match(await say('a calça da Berenice está pronta'), /já está como pronto/);
+    }
+    modelAnswer = 'inválido';
+    assert.match(await intent('UpdateOrderStatusIntent', { orderId: String(berenice), status: 'entregue' }), /marcar como entregue/);
+    assert.match(await say('não, em andamento'), /marcar como em andamento/);
+    assert.match(await intent('AMAZON.YesIntent'), /como em andamento/);
+    assert.equal(await statusOf(berenice), 'em_andamento');
+    assert.match(await intent('UpdateOrderStatusIntent', { orderId: String(berenice) }), /Qual é a situação/);
+    assert.match(await say('pronta'), /marcar como pronto/);
+    // Duas encomendas da mesma cliente: o status dito vale depois da escolha do número.
+    session = {};
+    assert.match(await say('a encomenda da Giovana está pronta'), /Encontrei/);
+    assert.match(await say(`pedido ${second}`), new RegExp(`pedido ${second},.*marcar como pronto`));
+    assert.match(await say('cancelar'), /Tudo bem/);
+    assert.equal(await statusOf(second), 'recebido');
+
     const failing = createVoiceAgent({ async run() { throw new Error('cota esgotada'); } });
     assert.equal(await failing({ utterance: 'teste', localDate: '2030-10-18', context: {} }), null);
   } finally {

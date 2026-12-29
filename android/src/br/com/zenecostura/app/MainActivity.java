@@ -3,10 +3,13 @@ package br.com.zenecostura.app;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -35,8 +38,8 @@ public final class MainActivity extends Activity {
     private static final int INK = Color.rgb(46, 34, 31);
     private static final int ACCENT = Color.rgb(117, 73, 63);
     private static final int MUTED = Color.rgb(98, 75, 68);
-    private static final String[] STATUS = {"recebido", "em_andamento", "entregue"};
-    private static final String[] STATUS_LABEL = {"Recebido", "Em andamento", "Entregue"};
+    private static final String[] STATUS = {"recebido", "em_andamento", "pronto", "entregue"};
+    private static final String[] STATUS_LABEL = {"Recebido", "Em andamento", "Pronto", "Entregue"};
     private static final DateTimeFormatter DISPLAY_DATE = DateTimeFormatter.ofPattern("dd/MM/yyyy", new Locale("pt", "BR"));
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -142,12 +145,44 @@ public final class MainActivity extends Activity {
         card.addView(text(order.optString("service"), 15, INK, false));
         String date = LocalDate.parse(order.optString("dueDate")).format(DISPLAY_DATE);
         card.addView(text("Entrega " + date + "  ·  " + STATUS_LABEL[statusIndex(order.optString("status"))], 14, MUTED, false));
+        if ("pronto".equals(order.optString("status"))) {
+            Button notify = button("Avisar pelo WhatsApp", true);
+            notify.setOnClickListener(view -> notifyCustomer(order));
+            card.addView(notify);
+        }
         Button edit = button("Editar pedido " + order.optLong("id"), false);
         edit.setOnClickListener(view -> orderDialog(order));
         card.addView(edit);
         LinearLayout.LayoutParams spacing = new LinearLayout.LayoutParams(-1, -2);
         spacing.setMargins(0, dp(5), 0, dp(8));
         orderList.addView(card, spacing);
+    }
+
+    private static String phoneOf(JSONObject order) {
+        return order.isNull("phone") ? "" : order.optString("phone");
+    }
+
+    private static String displayPhone(String phone) {
+        if (!phone.matches("55\\d{10,11}")) return phone.isEmpty() ? "" : "+" + phone;
+        int middle = phone.length() - 4;
+        return "(" + phone.substring(2, 4) + ") " + phone.substring(4, middle) + "-" + phone.substring(middle);
+    }
+
+    // Abre a conversa com o texto pronto. Sem telefone, o WhatsApp pede para escolher o contato.
+    private void notifyCustomer(JSONObject order) {
+        StringBuilder name = new StringBuilder();
+        for (String word : order.optString("customer").trim().split("\\s+")) {
+            if (word.isEmpty()) continue;
+            if (name.length() > 0) name.append(' ');
+            name.append(word.substring(0, 1).toUpperCase(new Locale("pt", "BR"))).append(word.substring(1));
+        }
+        String message = "Oi, " + name + "! Seu pedido está pronto (" + order.optString("service") + ") e você já pode vir buscar.";
+        Uri link = Uri.parse("https://wa.me/" + phoneOf(order)).buildUpon().appendQueryParameter("text", message).build();
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, link));
+        } catch (ActivityNotFoundException exception) {
+            feedback.setText("Não foi possível abrir o WhatsApp neste aparelho.");
+        }
     }
 
     private void configure() {
@@ -196,6 +231,7 @@ public final class MainActivity extends Activity {
         LinearLayout fields = dialogFields();
         EditText customer = field(fields, "Cliente", 100, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         EditText service = field(fields, "Peça ou serviço", 240, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        EditText phone = field(fields, "WhatsApp com DDD (opcional)", 40, InputType.TYPE_CLASS_PHONE);
         LocalDate[] delivery = { editing ? LocalDate.parse(order.optString("dueDate")) : LocalDate.now() };
         Button date = button("", false);
         Runnable dateLabel = () -> date.setText("Entrega: " + delivery[0].format(DISPLAY_DATE));
@@ -210,6 +246,7 @@ public final class MainActivity extends Activity {
         if (editing) {
             customer.setText(order.optString("customer"));
             service.setText(order.optString("service"));
+            phone.setText(displayPhone(phoneOf(order)));
             fields.addView(text("Status", 14, MUTED, true));
             ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, STATUS_LABEL);
             adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
@@ -221,19 +258,20 @@ public final class MainActivity extends Activity {
         fields.addView(error);
         String requestId = UUID.randomUUID().toString();
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(editing ? "Editar pedido #" + order.optLong("id") : "Nova encomenda")
-                .setView(fields).setNegativeButton("Cancelar", null).setPositiveButton("Salvar", null).create();
+                .setView(scrollable(fields)).setNegativeButton("Cancelar", null).setPositiveButton("Salvar", null).create();
         dialog.setOnShowListener(event -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String name = customer.getText().toString().trim();
             String work = service.getText().toString().trim();
             if (name.isEmpty()) { customer.setError("Informe o nome da cliente."); return; }
             if (work.isEmpty()) { service.setError("Informe a peça ou o serviço."); return; }
+            String contact = phone.getText().toString().trim();
             int selected = status.getSelectedItemPosition();
             OrderApi client = api();
             LocalDate selectedDate = delivery[0];
             setSaving(dialog, true);
             error.setText("Salvando…");
             run(() -> {
-                JSONObject body = new JSONObject().put("customer", name).put("service", work).put("dueDate", selectedDate.toString());
+                JSONObject body = new JSONObject().put("customer", name).put("service", work).put("dueDate", selectedDate.toString()).put("phone", contact);
                 if (editing) {
                     return client.call("PATCH", "/v1/orders/" + order.optLong("id"), body.put("status", STATUS[selected]));
                 }
@@ -242,6 +280,8 @@ public final class MainActivity extends Activity {
                 dialog.dismiss();
                 Toast.makeText(this, "Pedido #" + result.optLong("id") + " salvo.", Toast.LENGTH_SHORT).show();
                 loadOrders(false);
+                boolean becameReady = editing && "pronto".equals(result.optString("status")) && !"pronto".equals(order.optString("status"));
+                if (becameReady && !phoneOf(result).isEmpty()) notifyCustomer(result);
             }, message -> {
                 setSaving(dialog, false);
                 error.setText(message);
@@ -295,6 +335,12 @@ public final class MainActivity extends Activity {
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)});
         root.addView(input, new LinearLayout.LayoutParams(-1, -2));
         return input;
+    }
+
+    private ScrollView scrollable(View content) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(content);
+        return scroll;
     }
 
     private LinearLayout dialogFields() {
